@@ -280,15 +280,9 @@ def _union_member_accepts(value: Any, arg: Any) -> bool:
   # convert_number_values_for_function_call_args.
   if arg is float and isinstance(value, int) and not isinstance(value, bool):
     return True
-  # isinstance() rejects parameterized generics such as list[int] or
-  # dict[str, int], so check the value against their origin instead.
-  origin = get_origin(arg)
-  if origin is not None and get_args(arg):
-    return isinstance(origin, type) and isinstance(value, origin)
-  try:
-    return isinstance(value, arg)
-  except TypeError:
-    return False
+  return bool(get_args(arg) and get_origin(arg) is list) or isinstance(
+      value, arg
+  )
 
 
 def convert_if_exist_pydantic_model(

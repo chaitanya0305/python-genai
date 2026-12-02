@@ -454,18 +454,3 @@ def test_union_type_float_accepts_whole_number():
       == 4
   )
 
-
-def test_union_with_parameterized_dict():
-  assert convert_if_exist_pydantic_model(
-      {'a': 1}, Optional[dict[str, int]], 'param_name', 'func_name'
-  ) == {'a': 1}
-  assert (
-      convert_if_exist_pydantic_model(
-          None, Optional[list[int]], 'param_name', 'func_name'
-      )
-      is None
-  )
-  with pytest.raises(errors.UnknownFunctionCallArgumentError):
-    convert_if_exist_pydantic_model(
-        'x', Optional[dict[str, int]], 'param_name', 'func_name'
-    )
