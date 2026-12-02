@@ -16,11 +16,12 @@
 
 """Test invoke_function_from_dict_args."""
 
-from typing import Union
+from typing import Optional, Union
 import pydantic
 import pytest
 import sys
 from ... import errors
+from ..._extra_utils import convert_number_values_for_dict_function_call_args
 from ..._extra_utils import invoke_function_from_dict_args
 
 
@@ -239,3 +240,11 @@ def test_function_invocation_error():
 
   with pytest.raises(errors.FunctionInvocationError):
     invoke_function_from_dict_args({'x': 1}, func_under_test)
+
+
+def test_invoke_optional_float_with_whole_number():
+  def set_temperature(celsius: Optional[float] = None) -> Optional[float]:
+    return celsius
+
+  args = convert_number_values_for_dict_function_call_args({'celsius': 21.0})
+  assert invoke_function_from_dict_args(args, set_temperature) == 21

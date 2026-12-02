@@ -419,3 +419,53 @@ def test_invalid_string_encoded_value_raises():
     convert_if_exist_pydantic_model(
         'bad', Optional[uuid.UUID], 'param_name', 'func_name'
     )
+
+
+def test_union_float_accepts_whole_number():
+  # Whole-number floats reach here as ints, see
+  # convert_number_values_for_function_call_args.
+  assert (
+      convert_if_exist_pydantic_model(
+          3, Optional[float], 'param_name', 'func_name'
+      )
+      == 3
+  )
+  assert (
+      convert_if_exist_pydantic_model(
+          3, Union[float, str], 'param_name', 'func_name'
+      )
+      == 3
+  )
+  with pytest.raises(errors.UnknownFunctionCallArgumentError):
+    convert_if_exist_pydantic_model(
+        True, Optional[float], 'param_name', 'func_name'
+    )
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 10),
+    reason='The | operator for types requires Python 3.10+',
+)
+def test_union_type_float_accepts_whole_number():
+  assert (
+      convert_if_exist_pydantic_model(
+          4, float | None, 'param_name', 'func_name'
+      )
+      == 4
+  )
+
+
+def test_union_with_parameterized_dict():
+  assert convert_if_exist_pydantic_model(
+      {'a': 1}, Optional[dict[str, int]], 'param_name', 'func_name'
+  ) == {'a': 1}
+  assert (
+      convert_if_exist_pydantic_model(
+          None, Optional[list[int]], 'param_name', 'func_name'
+      )
+      is None
+  )
+  with pytest.raises(errors.UnknownFunctionCallArgumentError):
+    convert_if_exist_pydantic_model(
+        'x', Optional[dict[str, int]], 'param_name', 'func_name'
+    )

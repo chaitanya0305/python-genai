@@ -272,6 +272,25 @@ def _convert_string_encoded_value(
     ) from e
 
 
+def _union_member_accepts(value: Any, arg: Any) -> bool:
+  """Returns whether `value` can be converted to the union member `arg`."""
+  if isinstance(value, dict) and is_annotation_pydantic_model(arg):
+    return True
+  # A whole-number float argument arrives as an int; see
+  # convert_number_values_for_function_call_args.
+  if arg is float and isinstance(value, int) and not isinstance(value, bool):
+    return True
+  # isinstance() rejects parameterized generics such as list[int] or
+  # dict[str, int], so check the value against their origin instead.
+  origin = get_origin(arg)
+  if origin is not None and get_args(arg):
+    return isinstance(origin, type) and isinstance(value, origin)
+  try:
+    return isinstance(value, arg)
+  except TypeError:
+    return False
+
+
 def convert_if_exist_pydantic_model(
     value: Any, annotation: Any, param_name: str, func_name: str
 ) -> Any:
@@ -309,11 +328,7 @@ def convert_if_exist_pydantic_model(
         # do not raise here because a later type in the union can match.
         except errors.UnknownFunctionCallArgumentError:
           continue
-      if (
-          (get_args(arg) and get_origin(arg) is list)
-          or isinstance(value, arg)
-          or (isinstance(value, dict) and is_annotation_pydantic_model(arg))
-      ):
+      if _union_member_accepts(value, arg):
         try:
           return convert_if_exist_pydantic_model(
               value, arg, param_name, func_name
