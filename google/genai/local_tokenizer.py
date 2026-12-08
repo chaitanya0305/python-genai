@@ -398,19 +398,21 @@ class LocalTokenizer:
         )
       return types.ComputeTokensResult(tokens_info=token_infos)
 
-    tokens_protos = self._tokenizer.EncodeAsImmutableProto(
-        text_accumulator.get_texts()
-    )
+    # encode() and id_to_piece() exist in every supported sentencepiece
+    # release. EncodeAsImmutableProto() does not: sentencepiece 0.2.3 removed
+    # it.
+    token_ids_list = self._tokenizer.encode(list(text_accumulator.get_texts()))
 
-    for tokens_proto, role in zip(tokens_protos, roles):
+    for token_ids, role in zip(token_ids_list, roles):
       token_infos.append(
           types.TokensInfo(
-              token_ids=[piece.id for piece in tokens_proto.pieces],
+              token_ids=list(token_ids),
               tokens=[
                   _token_str_to_bytes(
-                      piece.piece, self._model_proto.pieces[piece.id].type  # type: ignore[union-attr]
+                      self._tokenizer.id_to_piece(token_id),
+                      self._model_proto.pieces[token_id].type,  # type: ignore[union-attr]
                   )
-                  for piece in tokens_proto.pieces
+                  for token_id in token_ids
               ],
               role=role,
           )

@@ -13,12 +13,14 @@
 # limitations under the License.
 #
 
+import io
 import unittest
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 try:
+  import sentencepiece as spm
   from sentencepiece import sentencepiece_model_pb2
 except ImportError:
   pytest.skip('sentencepiece is not installed', allow_module_level=True)
@@ -251,34 +253,26 @@ class TestLocalTokenizer(unittest.TestCase):
       )
 
   def test_compute_tokens_simple_string(self):
-    mock_spt = MagicMock()
-    mock_spt.pieces = [
-        MagicMock(id=1, piece='He'),
-        MagicMock(id=2, piece='llo'),
-        MagicMock(id=3, piece=' world'),
-    ]
-    self.mock_tokenizer.EncodeAsImmutableProto.return_value = [mock_spt]
+    self.mock_tokenizer.encode.return_value = [[1, 2, 3]]
+    self.mock_tokenizer.id_to_piece.side_effect = {
+        1: 'He',
+        2: 'llo',
+        3: ' world',
+    }.get
     result = self.tokenizer.compute_tokens('Hello world')
     self.assertEqual(len(result.tokens_info), 1)
     self.assertEqual(result.tokens_info[0].token_ids, [1, 2, 3])
     self.assertEqual(result.tokens_info[0].tokens, [b'He', b'llo', b' world'])
     self.assertEqual(result.tokens_info[0].role, 'user')
-    self.mock_tokenizer.EncodeAsImmutableProto.assert_called_once_with(
-        ['Hello world']
-    )
+    self.mock_tokenizer.encode.assert_called_once_with(['Hello world'])
 
   def test_compute_tokens_with_chat_history(self):
-    mock_spt1 = MagicMock()
-    mock_spt1.pieces = [MagicMock(id=1, piece='Hello')]
-    mock_spt2 = MagicMock()
-    mock_spt2.pieces = [
-        MagicMock(id=2, piece='Hi'),
-        MagicMock(id=3, piece=' there!'),
-    ]
-    self.mock_tokenizer.EncodeAsImmutableProto.return_value = [
-        mock_spt1,
-        mock_spt2,
-    ]
+    self.mock_tokenizer.encode.return_value = [[1], [2, 3]]
+    self.mock_tokenizer.id_to_piece.side_effect = {
+        1: 'Hello',
+        2: 'Hi',
+        3: ' there!',
+    }.get
     history = [
         types.Content(role='user', parts=[types.Part(text='Hello')]),
         types.Content(role='model', parts=[types.Part(text='Hi there!')]),
@@ -291,17 +285,11 @@ class TestLocalTokenizer(unittest.TestCase):
     self.assertEqual(result.tokens_info[1].token_ids, [2, 3])
     self.assertEqual(result.tokens_info[1].tokens, [b'Hi', b' there!'])
     self.assertEqual(result.tokens_info[1].role, 'model')
-    self.mock_tokenizer.EncodeAsImmutableProto.assert_called_once_with(
-        ['Hello', 'Hi there!']
-    )
+    self.mock_tokenizer.encode.assert_called_once_with(['Hello', 'Hi there!'])
 
   def test_compute_tokens_with_byte_tokens(self):
-    mock_spt = MagicMock()
-    mock_spt.pieces = [
-        MagicMock(id=1, piece='<0x48>'),
-        MagicMock(id=2, piece='ello'),
-    ]
-    self.mock_tokenizer.EncodeAsImmutableProto.return_value = [mock_spt]
+    self.mock_tokenizer.encode.return_value = [[1, 2]]
+    self.mock_tokenizer.id_to_piece.side_effect = {1: '<0x48>', 2: 'ello'}.get
     self.tokenizer._model_proto = sentencepiece_model_pb2.ModelProto(
         pieces=[
             sentencepiece_model_pb2.ModelProto.SentencePiece(),
@@ -317,9 +305,83 @@ class TestLocalTokenizer(unittest.TestCase):
     self.assertEqual(len(result.tokens_info), 1)
     self.assertEqual(result.tokens_info[0].token_ids, [1, 2])
     self.assertEqual(result.tokens_info[0].tokens, [b'H', b'ello'])
-    self.mock_tokenizer.EncodeAsImmutableProto.assert_called_once_with(
-        ['Hello']
+    self.mock_tokenizer.encode.assert_called_once_with(['Hello'])
+
+
+def _train_sentencepiece_model() -> bytes:
+  """Trains a small byte-fallback SentencePiece model in memory."""
+  model = io.BytesIO()
+  spm.SentencePieceTrainer.train(
+      sentence_iterator=iter(
+          [
+              'hello world',
+              'what is your name',
+              'the quick brown fox jumps over the lazy dog',
+          ]
+          * 20
+      ),
+      model_writer=model,
+      vocab_size=320,
+      hard_vocab_limit=False,
+      byte_fallback=True,
+      minloglevel=2,
+  )
+  return model.getvalue()
+
+
+class TestLocalTokenizerWithRealSentencePiece(unittest.TestCase):
+  """Runs compute_tokens against a real SentencePieceProcessor, not a mock.
+
+  The mocks above accept any method name, so they do not catch calls to
+  methods that the installed sentencepiece release does not have.
+  """
+
+  def setUp(self):
+    model_bytes = _train_sentencepiece_model()
+    model_proto = sentencepiece_model_pb2.ModelProto()
+    model_proto.ParseFromString(model_bytes)
+    processor = spm.SentencePieceProcessor(model_proto=model_bytes)
+    patch(
+        'genai._local_tokenizer_loader.load_model_proto',
+        return_value=model_proto,
+    ).start()
+    patch(
+        'genai._local_tokenizer_loader.get_sentencepiece',
+        return_value=processor,
+    ).start()
+    self.addCleanup(patch.stopall)
+    self.processor = processor
+    self.tokenizer = local_tokenizer.LocalTokenizer(
+        model_name='gemini-2.5-flash'
     )
+
+  def test_compute_tokens(self):
+    history = [
+        types.Content(role='user', parts=[types.Part(text='hello world')]),
+        types.Content(role='model', parts=[types.Part(text='wörld')]),
+    ]
+
+    result = self.tokenizer.compute_tokens(history)
+
+    self.assertEqual(len(result.tokens_info), 2)
+    self.assertEqual(
+        result.tokens_info[0].token_ids, self.processor.encode('hello world')
+    )
+    self.assertEqual(result.tokens_info[0].role, 'user')
+    self.assertEqual(result.tokens_info[1].role, 'model')
+    # 'ö' is not in the vocabulary, so it is split into byte tokens.
+    self.assertEqual(b''.join(result.tokens_info[0].tokens), b' hello world')
+    self.assertEqual(
+        b''.join(result.tokens_info[1].tokens), ' wörld'.encode('utf-8')
+    )
+
+  def test_compute_tokens_matches_count_tokens(self):
+    text = 'what is the name of the dog'
+
+    total_tokens = self.tokenizer.count_tokens(text).total_tokens
+    result = self.tokenizer.compute_tokens(text)
+
+    self.assertEqual(len(result.tokens_info[0].token_ids), total_tokens)
 
 
 class TestParseHexByte(unittest.TestCase):
