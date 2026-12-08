@@ -382,12 +382,47 @@ class TestLocalTokenizerHuggingFace(unittest.TestCase):
 
   def test_compute_tokens_special_characters(self):
     self.mock_tokenizer.encode.return_value = [[1, 2]]
-    # Use U+2581 (lower one eighth block) and underscore
+    # U+2581 (lower one eighth block) marks a space. An ASCII underscore is an
+    # ordinary character.
     self.mock_tokenizer.convert_ids_to_tokens.return_value = ['_world', '\u2581hello']
 
     result = self.tokenizer.compute_tokens('dummy')
 
-    self.assertEqual(result.tokens_info[0].tokens, [b' world', b' hello'])
+    self.assertEqual(result.tokens_info[0].tokens, [b'_world', b' hello'])
+
+  def test_compute_tokens_keeps_underscores(self):
+    # The Gemma 4 tokenizer splits 'my_var = get_user_id()' into these tokens;
+    # '_' (id 236779) is a token of its own.
+    self.mock_tokenizer.encode.return_value = [
+        [3307, 236779, 1967, 578, 974, 236779, 2364, 236779, 547, 825]
+    ]
+    self.mock_tokenizer.convert_ids_to_tokens.return_value = [
+        'my', '_', 'var', '\u2581=', '\u2581get', '_', 'user', '_', 'id', '()'
+    ]
+
+    result = self.tokenizer.compute_tokens('my_var = get_user_id()')
+
+    self.assertEqual(
+        b''.join(result.tokens_info[0].tokens), b'my_var = get_user_id()'
+    )
+
+  def test_compute_tokens_byte_fallback_tokens(self):
+    # The Gemma 4 tokenizer has no token for U+1D518 and falls back to one
+    # '<0xXX>' token per UTF-8 byte.
+    self.mock_tokenizer.encode.return_value = [[478, 395, 386, 390, 1123]]
+    self.mock_tokenizer.convert_ids_to_tokens.return_value = [
+        '<0xF0>', '<0x9D>', '<0x94>', '<0x98>', '\u2581x'
+    ]
+
+    result = self.tokenizer.compute_tokens('\U0001d518 x')
+
+    self.assertEqual(
+        result.tokens_info[0].tokens,
+        [b'\xf0', b'\x9d', b'\x94', b'\x98', b' x'],
+    )
+    self.assertEqual(
+        b''.join(result.tokens_info[0].tokens), '\U0001d518 x'.encode('utf-8')
+    )
 
   def test_compute_tokens_with_chat_history(self):
     self.mock_tokenizer.encode.return_value = [[1], [2, 3]]

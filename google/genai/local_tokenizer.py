@@ -16,6 +16,7 @@
 """[Experimental] Text Only Local Tokenizer."""
 
 import logging
+import re
 from typing import Any, Iterable
 from typing import Optional, Union
 
@@ -253,6 +254,20 @@ def _token_str_to_bytes(
     return token.replace("▁", " ").encode("utf-8")
 
 
+_BYTE_FALLBACK_TOKEN = re.compile(r"<0x[0-9A-Fa-f]{2}>")
+
+
+def _hf_token_str_to_bytes(token: str) -> bytes:
+  """Returns the bytes of a Hugging Face SentencePiece-style token string.
+
+  The vocabulary marks a space with "▁" (U+2581) and spells a byte-fallback
+  token as "<0xXX>". An ASCII underscore is an ordinary character.
+  """
+  if _BYTE_FALLBACK_TOKEN.fullmatch(token):
+    return _parse_hex_byte(token).to_bytes(length=1, byteorder="big")
+  return token.replace("▁", " ").encode("utf-8")
+
+
 def _parse_hex_byte(token: str) -> int:
   """Parses a hex byte string of the form '<0xXX>' and returns the integer value.
 
@@ -388,9 +403,7 @@ class LocalTokenizer:
             types.TokensInfo(
                 token_ids=token_id,
                 tokens=[
-                    token.replace("_", " ")
-                    .encode("utf-8")
-                    .replace(b"\xe2\x96\x81", b" ")
+                    _hf_token_str_to_bytes(token)
                     for token in self._tokenizer.convert_ids_to_tokens(token_id)
                 ],
                 role=role,
