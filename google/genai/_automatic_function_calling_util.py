@@ -20,6 +20,7 @@ import typing
 from typing import _GenericAlias, Any, Callable, get_args, get_origin, Literal, Optional, Union  # type: ignore[attr-defined]
 
 import pydantic
+import pydantic_core
 
 from . import _extra_utils
 from . import types
@@ -64,6 +65,27 @@ def _raise_for_unsupported_param(
       ' simpler function signature schema, consider manually parsing your'
       f' function declaration for function {func_name}.'
   ) from exception
+
+
+def _to_json_compatible_default(default_value: Any, annotation: Any) -> Any:
+  """Returns a parameter's default value in the form its JSON schema expects.
+
+  The default value is sent to the API inside the function declaration, so it
+  must be serializable to JSON. Defaults such as enum members, dates, UUIDs,
+  sets or pydantic model instances are not, so they are converted the same way
+  pydantic converts a value of that annotation to JSON (an enum member to its
+  value, a date to its ISO 8601 string, a set to a list, and so on).
+  """
+  if default_value is None or isinstance(default_value, (str, int, float)):
+    return default_value
+  try:
+    return pydantic.TypeAdapter(
+        annotation,
+        config=pydantic.ConfigDict(arbitrary_types_allowed=True),
+    ).dump_python(default_value, mode='json', warnings=False)
+  except Exception:  # pylint: disable=broad-except
+    # The annotation may be missing or not describe the default value.
+    return pydantic_core.to_jsonable_python(default_value)
 
 
 def _handle_params_as_deferred_annotations(param: inspect.Parameter, annotation_under_future: dict[str, Any], name: str) -> inspect.Parameter:
@@ -380,7 +402,9 @@ def parse_function_declaration_json_schema(
         if 'definitions' in json_schema_dict:
           root_defs.update(json_schema_dict.pop('definitions'))
         if param.default is not inspect._empty:
-          json_schema_dict['default'] = param.default
+          json_schema_dict['default'] = _to_json_compatible_default(
+              param.default, param.annotation
+          )
         parameters_properties_json_schema[name] = json_schema_dict
       except Exception as e:
         _raise_for_unsupported_param(
